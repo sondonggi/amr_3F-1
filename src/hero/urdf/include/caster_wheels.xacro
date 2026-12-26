@@ -30,7 +30,7 @@
         </material>
     </visual>
   </link>
-  <joint name="base_caster_wheel" type="continuous">
+  <joint name="base_caster_wheel" type="fixed">
     <origin xyz="-0.3 0 0" rpy="0 0 0"/>
     <parent link="base_link"/>
     <child link="caster_wheel"/>
@@ -70,7 +70,7 @@
         </material>
     </visual>
   </link>
-  <joint name="base_caster_wheel2" type="continuous">
+  <joint name="base_caster_wheel2" type="fixed">
     <origin xyz="0.2 0 0.03" rpy="0 0 0"/>
     <parent link="base_link"/>
     <child link="caster_wheel2"/>

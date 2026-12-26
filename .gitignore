@@ -20,3 +20,9 @@ __pycache__/
 
 # 운영체제 임시 파일
 .DS_Store
+
+# GitHub 100MB 제한
+**/scans_before_edit.pcd
+src/hero/maps/map_backup_20261021_144407/
+src/hero/maps/map_backup_20261021_151521/
+src/hero/maps/map_backup_20261022_145215/

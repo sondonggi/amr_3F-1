@@ -24,7 +24,7 @@
     </visual>
   </link>
 
-  <joint name="base_left_wheel" type="continuous">
+  <joint name="base_left_wheel" type="fixed">
     <origin xyz="0 0.278 0" rpy="0 0 0"/>
     <parent link="base_link"/>
     <child link="left_wheel"/>
@@ -59,7 +59,7 @@
     </visual>
   </link>
 
-  <joint name="base_right_wheel" type="continuous">
+  <joint name="base_right_wheel" type="fixed">
     <origin xyz="0 -0.278 0" rpy="0 0 0"/>
     <parent link="base_link"/>
     <child link="right_wheel"/>
