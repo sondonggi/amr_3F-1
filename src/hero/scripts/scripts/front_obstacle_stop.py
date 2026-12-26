@@ -26,6 +26,11 @@ cmd_vel is forwarded again so the robot resumes on its own.
 비상정지만 막고, 장애물과 위치 상실은 보지 않는다(빼내야 하는 상황이므로).
 조그는 누르고 있는 동안 계속 들어와야 하며, manual_command_timeout_sec 동안
 끊기면 즉시 0 을 낸다(VNC 에서 버튼 뗌 이벤트가 유실돼도 멈추도록).
+
+safety_lidar_enabled=true 면 /scan 대신 안전 2D 라이다 접점(/io/safety_lidar)을
+쓴다. 전진 명령은 앞 라이다, 후진 명령은 뒤 라이다의 정지·감속만 적용하고
+제자리 회전은 항상 통과시킨다. 신호가 끊기면 앞뒤 모두 정지로 본다.
+front_obstacle_blocked 는 navi 가 알려 준 진행 방향(/drive_direction) 기준이다.
 """
 
 from __future__ import annotations
@@ -45,7 +50,11 @@ from rclpy.qos import (
     qos_profile_sensor_data,
 )
 from sensor_msgs.msg import LaserScan
-from std_msgs.msg import Bool, Float32, String
+from std_msgs.msg import Bool, Float32, String, UInt8
+
+# /io/safety_lidar 비트 (amr_io/estop_node 와 같은 정의)
+FRONT_STOP, FRONT_SLOW, REAR_STOP, REAR_SLOW = 1, 2, 4, 8
+SAFETY_LIDAR_ALL = 0x0F
 
 
 def _latched_qos(depth: int = 1) -> QoSProfile:
@@ -100,6 +109,19 @@ class FrontObstacleStop(Node):
         # 시작값은 모터 불감대를 넘는 최소 속도라 0 에서 바로 올라간다.
         self.declare_parameter("linear_accel_limit", 0.3)
         self.declare_parameter("linear_start_vel", 0.15)
+        self.declare_parameter("safety_lidar_enabled", False)
+        self.declare_parameter("safety_slow_vel", 0.2)
+        self.declare_parameter("safety_lidar_timeout_sec", 1.0)
+
+        self.safety_enabled = bool(self.get_parameter("safety_lidar_enabled").value)
+        self.safety_slow_vel = abs(float(self.get_parameter("safety_slow_vel").value))
+        self.safety_timeout = float(
+            self.get_parameter("safety_lidar_timeout_sec").value
+        )
+        # 첫 신호를 받기 전에는 앞뒤 모두 감지로 둔다.
+        self.safety_mask = SAFETY_LIDAR_ALL
+        self._safety_time = 0.0
+        self.drive_reverse = False
 
         self.stop_distance = float(self.get_parameter("stop_distance_m").value)
         self.clear_distance = float(self.get_parameter("clear_distance_m").value)
@@ -150,7 +172,17 @@ class FrontObstacleStop(Node):
         self.angle_pub = self.create_publisher(Float32, "front_obstacle_angle", 10)
 
         self.create_subscription(Twist, "cmd_vel", self._on_cmd_vel, 10)
-        self.create_subscription(LaserScan, "scan", self._on_scan, qos_profile_sensor_data)
+        if self.safety_enabled:
+            self.create_subscription(
+                UInt8, "io/safety_lidar", self._on_safety_lidar, _latched_qos()
+            )
+            self.create_subscription(
+                String, "drive_direction", self._on_drive_direction, _latched_qos()
+            )
+        else:
+            self.create_subscription(
+                LaserScan, "scan", self._on_scan, qos_profile_sensor_data
+            )
         # HMI "장애물 감지 사용안함" 토글. False 면 게이트가 통과만 시킨다(감지 끔).
         # latched 로 받아 HMI 가 먼저 켜져 있어도 마지막 상태를 받는다.
         self.detection_enabled = True
@@ -205,6 +237,12 @@ class FrontObstacleStop(Node):
         period = 1.0 / max(stop_publish_hz, 1.0)
         self.create_timer(period, self._on_timer)
 
+        if self.safety_enabled:
+            self.get_logger().info(
+                f"safety lidar I/O gate: slow={self.safety_slow_vel:.2f}m/s, "
+                "forward=front lidar, reverse=rear lidar, rotation always allowed"
+            )
+            return
         self.get_logger().info(
             f"front obstacle stop(LiDAR-relative): distance={self.stop_distance:.2f}m "
             f"clear={self.clear_distance:.2f}m "
@@ -267,6 +305,8 @@ class FrontObstacleStop(Node):
         # 모든 성분을 0 으로 만든다.
         if self._estopped() or self.localization_hold:
             return Twist()
+        if self.safety_enabled:
+            return self._safety_filtered_cmd(msg)
         if not self.detection_enabled or not self.blocked:
             return msg
         # 제자리 회전(전진성분 거의 0 + 회전성분 있음)은 통과시킨다. 좁은 통로에서
@@ -283,6 +323,66 @@ class FrontObstacleStop(Node):
         # 그 외(전진/전진+회전 등)는 완전 정지. 장애물이 사라지면(clear_distance
         # 초과) 원래 명령을 다시 통과시킨다.
         return Twist()
+
+    def _safety_bits(self) -> int:
+        """현재 감지 비트. 신호가 끊기면 앞뒤 모두 감지로 본다."""
+        if time.time() - self._safety_time > self.safety_timeout:
+            return SAFETY_LIDAR_ALL
+        return self.safety_mask
+
+    def _safety_filtered_cmd(self, msg: Twist) -> Twist:
+        """실제 명령의 선속도 부호로 앞/뒤 라이다를 골라 정지·감속한다."""
+        v = msg.linear.x
+        if not self.detection_enabled or v == 0.0:
+            return msg
+        bits = self._safety_bits()
+        stop, slow = (
+            (FRONT_STOP, FRONT_SLOW) if v > 0.0 else (REAR_STOP, REAR_SLOW)
+        )
+        if bits & stop:
+            limited = Twist()
+            # 회전 위주 명령은 선속도만 막고 회전은 살린다.
+            if (
+                self.allow_rotate_in_place
+                and abs(v) <= self.rotate_lin_eps
+                and abs(msg.angular.z) >= self.rotate_ang_min
+            ):
+                limited.angular.z = msg.angular.z
+            return limited
+        if bits & slow and abs(v) > self.safety_slow_vel:
+            # 곡률을 유지하도록 각속도도 같은 비율로 줄인다.
+            scale = self.safety_slow_vel / abs(v)
+            limited = Twist()
+            limited.linear.x = v * scale
+            limited.angular.z = msg.angular.z * scale
+            return limited
+        return msg
+
+    def _on_safety_lidar(self, msg: UInt8) -> None:
+        self.safety_mask = int(msg.data) & SAFETY_LIDAR_ALL
+        self._safety_time = time.time()
+        self._update_safety_blocked()
+        # 다음 명령을 기다리지 않고 바로 멈춘다.
+        if self.blocked and not self.manual_mode:
+            self._publish_cmd(self._filtered_cmd(self.last_cmd))
+
+    def _on_drive_direction(self, msg: String) -> None:
+        self.drive_reverse = (msg.data or "").strip().lower() == "reverse"
+        self._update_safety_blocked()
+        self._publish_blocked_state()
+
+    def _update_safety_blocked(self) -> None:
+        stop = REAR_STOP if self.drive_reverse else FRONT_STOP
+        blocked = self.detection_enabled and bool(self._safety_bits() & stop)
+        if blocked == self.blocked:
+            return
+        self.blocked = blocked
+        self._publish_blocked_state()
+        side = "rear" if self.drive_reverse else "front"
+        if blocked:
+            self.get_logger().warn(f"{side} safety lidar STOP")
+        else:
+            self.get_logger().info(f"{side} safety lidar clear, resuming cmd_vel")
 
     def _on_estop_engaged(self, msg: Bool) -> None:
         engaged = bool(msg.data)
@@ -363,6 +463,8 @@ class FrontObstacleStop(Node):
             self.get_logger().info("obstacle detection ENABLED by HMI")
 
     def _on_zone_profile(self, msg: String) -> None:
+        if self.safety_enabled:
+            return  # 감지 영역은 안전 라이다 자체 설정으로 정한다.
         try:
             profile = json.loads(msg.data or "{}")
             if not isinstance(profile, dict):
@@ -575,6 +677,8 @@ class FrontObstacleStop(Node):
 
     def _on_timer(self) -> None:
         try:
+            if self.safety_enabled:
+                self._update_safety_blocked()
             # 상태가 바뀔 때만 보내면 한 번 놓친 False 때문에 navi 가 계속
             # 막힌 줄 알고 서 있을 수 있어, 주기적으로 다시 보낸다.
             if time.time() - self._last_state_publish >= 1.0:

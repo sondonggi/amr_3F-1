@@ -35,7 +35,7 @@ from geometry_msgs.msg import PoseWithCovarianceStamped, Twist
 from nav_msgs.msg import Odometry
 from nav_msgs.msg import Path as NavPath
 from sensor_msgs.msg import LaserScan
-from std_msgs.msg import Bool, Empty, Float32, String
+from std_msgs.msg import Bool, Empty, Float32, String, UInt8
 from tf2_ros import Buffer, TransformListener
 
 from amr_hmi.error_events import (
@@ -362,6 +362,10 @@ class HmiRosNode(Node):
         self._obstacle_angle: float = 0.0
         self._obstacle_blocked: bool = False
         self._obstacle_time: Optional[float] = None
+        # 안전 2D 라이다 접점. 신호를 한 번도 못 받았으면 None(기존 감지 방식).
+        self._safety_mask: Optional[int] = None
+        self._safety_time = 0.0
+        self._drive_reverse = False
 
         self._route_lock = threading.Lock()
         self._route_points: List[Tuple[float, float]] = []
@@ -420,6 +424,12 @@ class HmiRosNode(Node):
         )
         self.create_subscription(
             Bool, 'front_obstacle_blocked', self._on_obstacle_blocked, 10
+        )
+        self.create_subscription(
+            UInt8, 'io/safety_lidar', self._on_safety_lidar, latched_qos()
+        )
+        self.create_subscription(
+            String, 'drive_direction', self._on_drive_direction, latched_qos()
         )
 
         self.create_subscription(
@@ -521,7 +531,28 @@ class HmiRosNode(Node):
                 'distance': self._obstacle_distance,
                 'angle': self._obstacle_angle,
                 'fresh': fresh,
+                'reverse': self._drive_reverse,
             }
+
+    @property
+    def safety_lidar_status(self) -> Optional[Tuple[str, str]]:
+        """안전 라이다 (표시 문구, 등급). 안전 라이다를 쓰지 않으면 None."""
+        with self._obstacle_lock:
+            mask = self._safety_mask
+            fresh = (time.time() - self._safety_time) < 2.0
+        if mask is None:
+            return None
+        if not fresh:
+            return '안전 라이다 신호 없음', 'alert'
+        parts = []
+        for side, stop, slow in (('앞', 1, 2), ('뒤', 4, 8)):
+            if mask & stop:
+                parts.append(f'{side} 정지')
+            elif mask & slow:
+                parts.append(f'{side} 감속')
+        if not parts:
+            return '장애물 없음', 'ok'
+        return '장애물 ' + ' · '.join(parts), 'alert' if mask & 5 else 'warn'
 
     @property
     def route_points(self) -> List[Tuple[float, float]]:
@@ -611,6 +642,15 @@ class HmiRosNode(Node):
     def _on_obstacle_angle(self, msg: Float32) -> None:
         with self._obstacle_lock:
             self._obstacle_angle = float(msg.data)
+
+    def _on_safety_lidar(self, msg: UInt8) -> None:
+        with self._obstacle_lock:
+            self._safety_mask = int(msg.data)
+            self._safety_time = time.time()
+
+    def _on_drive_direction(self, msg: String) -> None:
+        with self._obstacle_lock:
+            self._drive_reverse = (msg.data or '').strip() == 'reverse'
 
     def _on_obstacle_blocked(self, msg: Bool) -> None:
         with self._obstacle_lock:
@@ -3023,6 +3063,8 @@ class AmrHmiWindow(QMainWindow):
         if obstacle.get('fresh') and obstacle.get('blocked'):
             angle = float(obstacle.get('angle') or 0.0)
             side = '정면' if abs(angle) < 15.0 else ('좌측' if angle > 0 else '우측')
+            if self.ros_node.safety_lidar_status is not None:
+                side = '뒤쪽' if obstacle.get('reverse') else '앞쪽'
             return f'{side}에 장애물이 있어 잠시 멈췄어요' + suffix, 'manual'
         return '이동 중' + suffix, 'moving'
 
@@ -3279,6 +3321,10 @@ class AmrHmiWindow(QMainWindow):
             obstacle = '없음'
         else:
             obstacle = f'{distance:.2f} m'
+        obstacle_text = f'전방 장애물  {obstacle}'
+        safety = self.ros_node.safety_lidar_status
+        if safety is not None:
+            obstacle_text = safety[0]
         estop = (
             '물리 비상정지' if self.ros_node.physical_estop
             else 'HMI 비상정지' if self.estop_active
@@ -3287,7 +3333,7 @@ class AmrHmiWindow(QMainWindow):
         loc = '상실' if self.ros_node.localization_lost else '정상'
         self._set_label_text(
             self.manual_info_label,
-            f'전방 장애물  {obstacle}    위치인식  {loc}\n비상정지  {estop}',
+            f'{obstacle_text}    위치인식  {loc}\n비상정지  {estop}',
         )
 
     # ----- 시퀀스 탭 (호출벨별 시퀀스 편집기) ---------------------------
@@ -6679,6 +6725,10 @@ class AmrHmiWindow(QMainWindow):
         self._update_obstacle_pill()
 
     def _update_obstacle_pill(self) -> None:
+        safety = self.ros_node.safety_lidar_status
+        if safety is not None:
+            self._set_pill(self.pill_obstacle, *safety)
+            return
         info = self.ros_node.obstacle_info
         if not info['fresh']:
             self._set_pill(self.pill_obstacle, '장애물 확인중', 'warn')

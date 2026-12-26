@@ -28,6 +28,7 @@ Publishes:
   /navigation_resume_pending (std_msgs/Bool, latched) 이어서 출발 대기 여부
   /route_path          (nav_msgs/Path)    active taught route (for HMI/RViz)
   /route_nodes         (std_msgs/String, latched) planned node names as JSON list ([] when idle)
+  /drive_direction     (std_msgs/String, latched) forward|reverse (안전 라이다 앞/뒤 선택용)
 """
 
 from __future__ import annotations
@@ -145,6 +146,14 @@ DEPART_SETTLE_SEC = 0.4
 # 2초는 다소 길어서 기본 1.2초(~0.24m @ 0.2m/s). 더 길면 DEPART_STRAIGHT_SEC 만 키운다.
 DEPART_STRAIGHT_SEC = 0.5
 DEPART_STRAIGHT_VEL = 0.20    # m/s, 순수 직진 구간 속도
+# ---- 후진 주행 (reverse_drive=true) ------------------------------------------
+# 도착 후 티칭 방향으로 돌지 않고, 다음 구간이 앞이면 전진, 뒤면 후진으로 출발한다.
+REVERSE_MAX_VEL = 0.3         # m/s, 후진 속도 상한
+# 지금 진행 방향(기본 전진)을 유지할 때 돌아야 하는 각도가 이보다 크면 반대로 간다.
+# 90도보다 조금 크게 두어 직각 코너에서 전진/후진이 흔들리지 않게 한다.
+DIRECTION_SWITCH_ANGLE = math.radians(100.0)
+# 경로가 이보다 크게 꺾여 되돌아가는 노드는 stop_turn 이 없어도 정지한다.
+FOLD_ANGLE = math.radians(100.0)
 # 좁은 구역 마커는 FollowPath 중간 waypoint 에서도 동작해야 하므로 로봇이 이 거리
 # 안에 들어오면 해당 노드에 도착한 것으로 보고 프로파일을 전환한다.
 ZONE_MARKER_REACH_M = 0.40
@@ -290,6 +299,14 @@ class LocalNavBridge(Node):
         self.obstacle_zone_profile_pub = self.create_publisher(
             String, "obstacle_zone_profile", _latched_qos()
         )
+
+        self.declare_parameter("reverse_drive", False)
+        self._reverse_drive = bool(self.get_parameter("reverse_drive").value)
+        self._reverse = False
+        self.drive_direction_pub = self.create_publisher(
+            String, "drive_direction", _latched_qos()
+        )
+        self.drive_direction_pub.publish(String(data="forward"))
 
         self.create_subscription(String, "goal_node", self._on_goal_node, 10)
         self.create_subscription(
@@ -845,10 +862,14 @@ class LocalNavBridge(Node):
         start = 0
         for index in range(1, len(waypoints) - 1):
             corner = waypoints[index]
-            if not corner.stop_turn and corner.wait_sec <= 0.0:
-                continue
             previous = waypoints[index - 1]
             following = waypoints[index + 1]
+            if (
+                not corner.stop_turn
+                and corner.wait_sec <= 0.0
+                and not self._route_folds_at(previous, corner, following)
+            ):
+                continue
             incoming_yaw = math.atan2(
                 corner.y - previous.y, corner.x - previous.x
             )
@@ -868,6 +889,46 @@ class LocalNavBridge(Node):
     @staticmethod
     def _normalize_angle(angle: float) -> float:
         return math.atan2(math.sin(angle), math.cos(angle))
+
+    def _route_folds_at(
+        self, previous: GraphNode, corner: GraphNode, following: GraphNode
+    ) -> bool:
+        """후진 주행에서 전진/후진을 바꿔야 할 만큼 경로가 되꺾이는 노드인지."""
+        if not self._reverse_drive:
+            return False
+        incoming = math.atan2(corner.y - previous.y, corner.x - previous.x)
+        outgoing = math.atan2(following.y - corner.y, following.x - corner.x)
+        return abs(self._normalize_angle(outgoing - incoming)) > FOLD_ANGLE
+
+    def _set_reverse(self, reverse: bool) -> None:
+        if reverse != self._reverse:
+            # 이전 방향 라이다의 차단은 새 방향과 무관하다. 게이트가 새 방향
+            # 기준 상태를 곧바로 다시 보낸다.
+            self._reverse = reverse
+            self._obstacle_blocked = False
+            self._obstacle_blocked_time = 0.0
+            self.get_logger().info(
+                f"drive direction: {'REVERSE' if reverse else 'FORWARD'}"
+            )
+        self.drive_direction_pub.publish(
+            String(data="reverse" if reverse else "forward")
+        )
+
+    def _body_yaw_for(self, heading: float) -> float:
+        """진행 방향 heading 으로 갈 때의 차체 방향. 덜 도는 전진/후진을 고른다."""
+        if not self._reverse_drive:
+            return heading
+        pose = self._lookup_pose()
+        if pose is not None:
+            keep_yaw = heading + (math.pi if self._reverse else 0.0)
+            turn = abs(self._normalize_angle(keep_yaw - _yaw_from_pose(pose)))
+            if turn > DIRECTION_SWITCH_ANGLE:
+                self._set_reverse(not self._reverse)
+            else:
+                self._set_reverse(self._reverse)
+        return self._normalize_angle(
+            heading + (math.pi if self._reverse else 0.0)
+        )
 
     def _publish_omega(self, omega: float) -> None:
         twist = Twist()
@@ -897,7 +958,9 @@ class LocalNavBridge(Node):
             )
             return False
 
-        heading = math.atan2(target.y - source.y, target.x - source.x)
+        heading = self._body_yaw_for(
+            math.atan2(target.y - source.y, target.x - source.x)
+        )
         error = self._normalize_angle(heading - _yaw_from_pose(pose))
         if abs(error) <= SEGMENT_ALIGN_MIN_ANGLE:
             return True
@@ -1110,6 +1173,8 @@ class LocalNavBridge(Node):
             return start_idx
         q = pose.pose.orientation
         robot_yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        if self._reverse:
+            robot_yaw += math.pi
         for i in candidates:
             a, b = nodes[i], nodes[i + 1]
             if math.cos(math.atan2(b.y - a.y, b.x - a.x) - robot_yaw) > 0.0:
@@ -1164,6 +1229,8 @@ class LocalNavBridge(Node):
                     if final_yaw_override is None
                     else final_yaw_override
                 )
+                if self._reverse_drive:
+                    final_yaw = _yaw_from_pose(current)
                 path = Path()
                 path.header.frame_id = "map"
                 path.header.stamp = self.get_clock().now().to_msg()
@@ -1196,6 +1263,13 @@ class LocalNavBridge(Node):
         final_yaw = (
             goal_node.yaw if final_yaw_override is None else final_yaw_override
         )
+        if self._reverse_drive:
+            # 도착 후 돌지 않으므로 goal checker 의 방향도 실제 차체 방향으로 준다.
+            before = remaining[-2]
+            final_yaw = self._normalize_angle(
+                math.atan2(goal_node.y - before.y, goal_node.x - before.x)
+                + (math.pi if self._reverse else 0.0)
+            )
 
         path = Path()
         path.header.frame_id = "map"
@@ -1395,11 +1469,13 @@ class LocalNavBridge(Node):
         period = 1.0 / ROTATE_CONTROL_HZ
         end = time.time() + DEPART_STRAIGHT_SEC
         twist = Twist()
-        twist.linear.x = DEPART_STRAIGHT_VEL
+        twist.linear.x = (
+            -DEPART_STRAIGHT_VEL if self._reverse else DEPART_STRAIGHT_VEL
+        )
         twist.angular.z = 0.0
         self.get_logger().info(
             f"post-turn straight depart at '{label}': "
-            f"{DEPART_STRAIGHT_SEC:.1f}s @ {DEPART_STRAIGHT_VEL:.2f} m/s "
+            f"{DEPART_STRAIGHT_SEC:.1f}s @ {twist.linear.x:+.2f} m/s "
             f"(angular=0, heading {math.degrees(yaw):.1f} deg)"
         )
         self._set_state(
@@ -1441,6 +1517,8 @@ class LocalNavBridge(Node):
         else:
             node_vel = self._current_segment_speed(nodes)
             target = self._effective_limit(node_vel, self._active_slow_mode)
+            if self._reverse:
+                target = min(target, REVERSE_MAX_VEL) if target > 0.0 else REVERSE_MAX_VEL
 
         if self._ramp_active:
             elapsed = time.time() - self._ramp_start_time
@@ -1654,7 +1732,7 @@ class LocalNavBridge(Node):
             return "localization hold"
         if not self._localization_ready:
             return "localization lost"
-        return "front obstacle"
+        return "rear obstacle" if self._reverse else "front obstacle"
 
     @property
     def _localization_paused(self) -> bool:
@@ -1999,6 +2077,8 @@ class LocalNavBridge(Node):
     ) -> None:
         try:
             self._zone_triggered_node_ids = set()
+            # 새 미션은 전진을 우선한다. 뒤쪽 길이면 첫 정렬에서 후진으로 바뀐다.
+            self._set_reverse(False)
             if not self.follow_client.wait_for_server(timeout_sec=SERVER_WAIT_SEC):
                 self._set_state("failed", "Nav2 follow_path server unavailable")
                 return
@@ -2090,7 +2170,7 @@ class LocalNavBridge(Node):
                         f"turning in place at {corner.name}",
                     )
                     turn_result = self._rotate_in_place(
-                        turn_yaw, deadline, corner.name
+                        self._body_yaw_for(turn_yaw), deadline, corner.name
                     )
                     if turn_result is None:
                         return  # 취소/비상정지 (상태는 콜백에서 설정됨)
@@ -2105,6 +2185,10 @@ class LocalNavBridge(Node):
                     )
                     # 다음 세그먼트 출발 시 순수 직진 구간을 탄다.
                     came_from_stop_turn = True
+                elif self._reverse_drive:
+                    # 도착한 방향 그대로 멈춘다. 다음 출발 때 전진/후진을 고른다.
+                    self._publish_zero_cmd_vel()
+                    came_from_stop_turn = False
                 else:
                     # 마지막 구간: 목적지에 도착(xy)한 뒤, 티칭된 정거장 방향(yaw)
                     # 으로 navi 가 부드럽게 정렬한다. RPP 는 yaw 를 맞추지 않으므로
@@ -2247,6 +2331,7 @@ class LocalNavBridge(Node):
     ) -> Optional[int]:
         goal = FollowPath.Goal()
         goal.path = path
+        goal.controller_id = "FollowPathReverse" if self._reverse else "FollowPath"
 
         send_future = self.follow_client.send_goal_async(goal)
         handle = self._wait_future(send_future, SERVER_WAIT_SEC)

@@ -16,6 +16,19 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
+def _safety_lidar_default():
+    """HERO_SAFETY_LIDAR > ~/.hero/safety_lidar 파일(on/off) > off."""
+    value = os.environ.get('HERO_SAFETY_LIDAR', '').strip()
+    if not value:
+        try:
+            path = os.path.join(os.path.expanduser('~'), '.hero', 'safety_lidar')
+            with open(path, encoding='utf-8') as f:
+                value = f.read().strip()
+        except OSError:
+            pass
+    return 'true' if value.lower() in ('1', 'true', 'yes', 'on') else 'false'
+
+
 def generate_launch_description():
     hero_share = get_package_share_directory('hero')
 
@@ -32,6 +45,7 @@ def generate_launch_description():
         ),
         launch_arguments={
             'base_cloud_publish_period': base_cloud_publish_period,
+            'safety_lidar': LaunchConfiguration('safety_lidar'),
         }.items(),
     )
 
@@ -57,6 +71,7 @@ def generate_launch_description():
         launch_arguments={
             'host': status_light_host,
             'estop_enabled': estop_enabled,
+            'safety_lidar': LaunchConfiguration('safety_lidar'),
         }.items(),
         condition=IfCondition(launch_status_light),
     )
@@ -102,6 +117,11 @@ def generate_launch_description():
             'base_cloud_publish_period',
             default_value='0.2',
             description='Throttle base-frame cloud republish (s); 0=every frame',
+        ),
+        DeclareLaunchArgument(
+            'safety_lidar',
+            default_value=_safety_lidar_default(),
+            description='안전 2D 라이다(DI1~4) + 회전 없는 전진/후진 출발 사용',
         ),
         robot_launch,
         bell_launch,

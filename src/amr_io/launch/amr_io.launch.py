@@ -46,6 +46,11 @@ def generate_launch_description():
         description="물리 비상정지 입력 노드 실행 여부",
     )
 
+    safety_lidar_arg = DeclareLaunchArgument(
+        "safety_lidar", default_value="false",
+        description="안전 2D 라이다 입력(DI1~4) 사용 여부",
+    )
+
     status_light = Node(
         package="amr_io",
         executable="status_light",
@@ -90,6 +95,9 @@ def generate_launch_description():
             "poll_period_sec": ParameterValue(
                 LaunchConfiguration("estop_poll_period_sec"), value_type=float
             ),
+            "safety_lidar_enabled": ParameterValue(
+                LaunchConfiguration("safety_lidar"), value_type=bool
+            ),
         }],
     )
 
@@ -103,6 +111,7 @@ def generate_launch_description():
         estop_channel_arg,
         estop_poll_arg,
         estop_enabled_arg,
+        safety_lidar_arg,
         estop,
         status_light,
     ])

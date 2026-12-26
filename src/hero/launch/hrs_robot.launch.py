@@ -108,6 +108,10 @@ def generate_launch_description():
         DeclareLaunchArgument("front_lidar_offset_y", default_value="0.03"),
         DeclareLaunchArgument("front_lidar_yaw_offset_deg", default_value="0.0"),
         DeclareLaunchArgument("front_allow_rotate_in_place", default_value="true"),
+        # 안전 2D 라이다(DI1~4) 사용. 켜면 장애물 판정이 /scan 에서 접점 신호로
+        # 바뀌고, 도착 후 회전 없이 전진/후진으로 출발한다.
+        DeclareLaunchArgument("safety_lidar", default_value="false"),
+        DeclareLaunchArgument("safety_slow_vel", default_value="0.2"),
         DeclareLaunchArgument("publish_base_cloud", default_value="true"),
         DeclareLaunchArgument("nav2_cloud_topic", default_value="/cloud_registered_base"),
         DeclareLaunchArgument("base_cloud_publish_period", default_value="0.2"),
@@ -392,6 +396,8 @@ def generate_launch_description():
                 "lidar_offset_y_m": float_param("front_lidar_offset_y"),
                 "lidar_yaw_offset_deg": float_param("front_lidar_yaw_offset_deg"),
                 "allow_rotate_in_place": bool_param("front_allow_rotate_in_place"),
+                "safety_lidar_enabled": bool_param("safety_lidar"),
+                "safety_slow_vel": float_param("safety_slow_vel"),
             }],
         ),
 
@@ -458,6 +464,7 @@ def generate_launch_description():
             executable="navi.py",
             name="simple_nav2_navigation",
             output="both",
+            parameters=[{"reverse_drive": bool_param("safety_lidar")}],
         ),
 
         # ===== Fleet status (MQTT) =====

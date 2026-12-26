@@ -13,8 +13,15 @@ estop_node
 어댑터와 통신이 끊겨 입력을 읽을 수 없는 상태도 비상정지로 본다. 그렇지
 않으면 "통신 두절 = 비상정지 무력화" 가 되기 때문이다.
 
+안전 2D 라이다(safety_lidar_enabled=true)도 같은 모듈에서 함께 읽는다. NC 라
+off = 감지(또는 단선)이고, 읽지 못하면 네 신호 모두 감지로 본다.
+
+  DI1 앞 정지 / DI2 앞 감속 / DI3 뒤 정지 / DI4 뒤 감속
+
 발행:
   /io/estop_engaged  (std_msgs/Bool)      비상정지 여부 (latched)
+  /io/safety_lidar   (std_msgs/UInt8)     감지 비트 (latched, 주기 재발행)
+                     bit0 앞 정지, bit1 앞 감속, bit2 뒤 정지, bit3 뒤 감속
   /cmd_vel_safe      (geometry_msgs/Twist) 정지 중 영속도 (독립 정지 경로)
 
 cmd_vel_safe 를 직접 쓰는 이유는 안전 게이트(front_obstacle_stop)가 죽거나
@@ -32,11 +39,15 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.impl.implementation_singleton import rclpy_implementation as _rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, UInt8
 
 from amr_io.crevis_client import INPUT_BIT_BASE, CrevisClient, ModbusError
 
 GT_NUMBER_DI_16 = 0x12DF
+SAFETY_LIDAR_NAMES = ("앞 정지", "앞 감속", "뒤 정지", "뒤 감속")
+SAFETY_LIDAR_ALL = 0x0F
+# 게이트가 신호 두절을 판단할 수 있도록 값이 같아도 이 주기로 다시 보낸다.
+SAFETY_LIDAR_REPUBLISH_SEC = 0.2
 
 
 def latched_qos(depth=1):
@@ -67,6 +78,9 @@ class EstopNode(Node):
         # 것을 막는다. 정지 판정은 한 번만 읽혀도 즉시 건다.
         self.declare_parameter("release_debounce_count", 2)
         self.declare_parameter("publish_zero_cmd", True)
+        self.declare_parameter("safety_lidar_enabled", False)
+        # [앞 정지, 앞 감속, 뒤 정지, 뒤 감속] 이 물린 입력 채널.
+        self.declare_parameter("safety_lidar_channels", [1, 2, 3, 4])
 
         self.host = str(self.get_parameter("host").value)
         self.port = int(self.get_parameter("port").value)
@@ -81,6 +95,21 @@ class EstopNode(Node):
             1, int(self.get_parameter("release_debounce_count").value)
         )
         self.publish_zero_cmd = bool(self.get_parameter("publish_zero_cmd").value)
+
+        self.safety_lidar_enabled = bool(
+            self.get_parameter("safety_lidar_enabled").value
+        )
+        self.safety_channels = [
+            int(ch) for ch in self.get_parameter("safety_lidar_channels").value
+        ]
+        if len(self.safety_channels) != len(SAFETY_LIDAR_NAMES):
+            raise ValueError("safety_lidar_channels must have 4 entries")
+        self._read_count = 1 + max(
+            [self.channel] + (self.safety_channels if self.safety_lidar_enabled else [])
+        )
+        self.safety_mask = SAFETY_LIDAR_ALL
+        self._safety_streak = [0] * len(self.safety_channels)
+        self._last_safety_publish = 0.0
 
         # 확정되기 전까지는 정지 측으로 둔다. 기동 직후 입력을 못 읽은 상태에서
         # 주행이 허용되면 안 된다.
@@ -97,6 +126,19 @@ class EstopNode(Node):
         self.cmd_pub = self.create_publisher(Twist, "cmd_vel_safe", 10)
 
         self.estop_pub.publish(Bool(data=True))
+        self.safety_pub = None
+        if self.safety_lidar_enabled:
+            self.safety_pub = self.create_publisher(
+                UInt8, "io/safety_lidar", latched_qos()
+            )
+            self.safety_pub.publish(UInt8(data=self.safety_mask))
+            self.get_logger().info(
+                "safety lidar (off=감지): "
+                + ", ".join(
+                    "%s=DI%d" % pair
+                    for pair in zip(SAFETY_LIDAR_NAMES, self.safety_channels)
+                )
+            )
         self.create_timer(self.poll_period, self._on_timer)
         self.get_logger().info(
             "estop -> %s:%d unit %d, DI%d (%s), poll %.0f ms"
@@ -113,23 +155,23 @@ class EstopNode(Node):
     # ------------------------------------------------------------------
     # I/O
     # ------------------------------------------------------------------
-    def _read_input(self):
-        """DI 한 비트를 읽어 bool 로 준다. 읽지 못하면 None."""
+    def _read_inputs(self):
+        """DI0 부터 필요한 채널까지 한 번에 읽는다. 읽지 못하면 None."""
         if not self.client.connected:
             now = self._now()
             if now < self._next_connect_at or not self._try_connect(now):
                 return None
         try:
-            bits = self.client.read_discrete_inputs(INPUT_BIT_BASE + self.channel, 1)
+            bits = self.client.read_discrete_inputs(INPUT_BIT_BASE, self._read_count)
         except (OSError, ModbusError) as exc:
             self.get_logger().error(
-                "DI%d read failed: %s" % (self.channel, exc),
+                "DI read failed: %s" % exc,
                 throttle_duration_sec=2.0,
             )
             self.client.close()
             self._next_connect_at = self._now() + self.reconnect_period
             return None
-        return bool(bits[0])
+        return bits
 
     def _try_connect(self, now):
         try:
@@ -208,9 +250,49 @@ class EstopNode(Node):
             return False
         return self.engaged
 
+    def _resolve_safety_mask(self, bits, now):
+        """입력(읽기 실패는 None)을 안전 라이다 감지 비트로 환산한다."""
+        if bits is None:
+            if self._last_ok_time is None or now - self._last_ok_time > self.fault_grace:
+                self._safety_streak = [0] * len(self.safety_channels)
+                return SAFETY_LIDAR_ALL
+            return self.safety_mask
+
+        mask = self.safety_mask
+        for index, channel in enumerate(self.safety_channels):
+            if not bits[channel]:
+                # NC: off 는 감지 또는 단선. 지연 없이 건다.
+                self._safety_streak[index] = 0
+                mask |= 1 << index
+                continue
+            self._safety_streak[index] += 1
+            if self._safety_streak[index] >= self.release_debounce:
+                mask &= ~(1 << index)
+        return mask
+
+    def _update_safety_lidar(self, bits, now):
+        mask = self._resolve_safety_mask(bits, now)
+        changed = mask != self.safety_mask
+        if changed:
+            self.safety_mask = mask
+            active = [
+                name for i, name in enumerate(SAFETY_LIDAR_NAMES) if mask & (1 << i)
+            ]
+            self.get_logger().info(
+                "safety lidar: %s" % (", ".join(active) if active else "감지 없음")
+            )
+        if changed or now - self._last_safety_publish >= SAFETY_LIDAR_REPUBLISH_SEC:
+            self._last_safety_publish = now
+            self.safety_pub.publish(UInt8(data=mask))
+
     def _on_timer(self):
+        bits = self._read_inputs()
         now = self._now()
-        engaged = self._resolve_engaged(self._read_input(), now)
+        engaged = self._resolve_engaged(
+            None if bits is None else bool(bits[self.channel]), now
+        )
+        if self.safety_lidar_enabled:
+            self._update_safety_lidar(bits, now)
 
         if engaged != self.engaged:
             self.engaged = engaged
