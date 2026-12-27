@@ -6,7 +6,7 @@ GLIM 궤적은 녹화 시작 위치가 원점이다. 기존 맵 원점이 아닌
 올바른 근처에서 찾는다. 첫 포즈의 위치와 방향(yaw)만 맞추고 기울기는 GLIM 그대로 둔다.
 
 출발 자세는 라이다 기준이다. --base 로 주면 로봇 중심(base_link) 자세로 보고
-라이다 장착 위치(pcd_relocalization 의 imu_to_base 반대)만큼 옮긴다.
+라이다 장착 위치(BASE_TO_LIDAR)만큼 옮긴다.
 
 사용법:
   map_start_pose.py <glim_traj.txt> <out_traj.txt> --base x y yaw     # 노드/로봇 자세
@@ -23,7 +23,7 @@ import sys
 import numpy as np
 from scipy.spatial.transform import Rotation as Rot
 
-BASE_TO_LIDAR = (0.22, 0.03, 0.26)  # base_link 에서 본 라이다(IMU) 위치 = -imu_to_base
+BASE_TO_LIDAR = (0.187, 0.062, 1.42)  # base_link 에서 본 라이다 중심 (lidar_sensor_f.xacro 와 같은 값)
 
 
 def resolve(graph, spec):

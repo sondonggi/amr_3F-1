@@ -95,17 +95,21 @@ def generate_launch_description():
         DeclareLaunchArgument("map_odom_publish_period_ms", default_value="0.0"),
         DeclareLaunchArgument("scan_range_min", default_value="1.0"), ### 0.3 10/23
         DeclareLaunchArgument("scan_range_max", default_value="12.0"), ### 4.0 10/23
-        DeclareLaunchArgument("scan_z_min", default_value="-0.2"),
-        DeclareLaunchArgument("scan_z_max", default_value="3.2"), ##10/23
-        DeclareLaunchArgument("map_z_min", default_value="-0.2"),
-        DeclareLaunchArgument("map_z_max", default_value="3.5"), ###1.2 10/22, 10/23
+        # scan_z 는 라이다 기준: 2026-12-26 라이다를 지면 1.5 m 로 올려, 예전
+        # -0.2~3.2 에서 1.16 m 내렸다(같은 실제 높이).
+        # map_z 는 맵 좌표 기준이라 라이다를 옮겨도 그대로다. 아래쪽만 넓혀 지금
+        # 맵(-0.2~3.5)과 새 높이에서 처음부터 만든 맵(-1.36~2.34)을 모두 담는다.
+        DeclareLaunchArgument("scan_z_min", default_value="-1.36"),
+        DeclareLaunchArgument("scan_z_max", default_value="2.04"),
+        DeclareLaunchArgument("map_z_min", default_value="-1.36"),
+        DeclareLaunchArgument("map_z_max", default_value="3.5"),
         DeclareLaunchArgument("front_stop_enabled", default_value="true"),
         DeclareLaunchArgument("front_stop_distance", default_value="0.7"),
         DeclareLaunchArgument("front_clear_distance", default_value="0.8"),
         DeclareLaunchArgument("front_stop_angle_deg", default_value="30.0"),
         DeclareLaunchArgument("front_min_valid_range", default_value="0.05"),
-        DeclareLaunchArgument("front_lidar_offset_x", default_value="0.22"),
-        DeclareLaunchArgument("front_lidar_offset_y", default_value="0.03"),
+        DeclareLaunchArgument("front_lidar_offset_x", default_value="0.187"),
+        DeclareLaunchArgument("front_lidar_offset_y", default_value="0.062"),
         DeclareLaunchArgument("front_lidar_yaw_offset_deg", default_value="0.0"),
         DeclareLaunchArgument("front_allow_rotate_in_place", default_value="true"),
         # 안전 2D 라이다(DI1~4) 사용. 켜면 장애물 판정이 /scan 에서 접점 신호로
@@ -119,12 +123,17 @@ def generate_launch_description():
         DeclareLaunchArgument("fastlio_max_iteration", default_value="3"),
         DeclareLaunchArgument("fastlio_filter_size_surf", default_value="0.5"),
         DeclareLaunchArgument("fastlio_filter_size_map", default_value="0.5"),
-        DeclareLaunchArgument("imu_to_base_x", default_value="-0.22"),
-        DeclareLaunchArgument("imu_to_base_y", default_value="-0.03"),
-        DeclareLaunchArgument("imu_to_base_z", default_value="-0.26"),
-        DeclareLaunchArgument("imu_to_base_roll", default_value="0.0"),
-        DeclareLaunchArgument("imu_to_base_pitch", default_value="0.0"),
-        DeclareLaunchArgument("imu_to_base_yaw", default_value="0.0"),
+        # FAST-LIO body(IMU) -> base_link. 2026-12-27 제자리 회전·직진 녹화로 측정.
+        # 라이다 앞이 1.55도 들려 있어 x 에 높이만큼의 기울기 보정이 들어 있다.
+        # base_link 기준 라이다 중심은 앞 0.187, 왼쪽 0.062 m. 높이 1.42 m(지면
+        # 1.5 m - 바퀴 0.08 m)는 측정하지 않은 가정값. 회전은 rad.
+        # fastlio_mid360.yaml 의 extrinsic 과 한 쌍이다. 하나만 바꾸지 말 것.
+        DeclareLaunchArgument("imu_to_base_x", default_value="-0.2373"),
+        DeclareLaunchArgument("imu_to_base_y", default_value="-0.0917"),
+        DeclareLaunchArgument("imu_to_base_z", default_value="-1.4137"),
+        DeclareLaunchArgument("imu_to_base_roll", default_value="-0.0039"),
+        DeclareLaunchArgument("imu_to_base_pitch", default_value="0.0271"),
+        DeclareLaunchArgument("imu_to_base_yaw", default_value="0.0049"),
         # Operation-mode FAST-LIO overrides (mapping.launch.py keeps the yaml
         # defaults). pcd_save_en MUST be false here: with interval=-1 FAST-LIO
         # accumulates every scan in RAM for a final save, which is an unbounded

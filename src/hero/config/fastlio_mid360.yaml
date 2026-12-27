@@ -42,12 +42,13 @@
             fov_degree: 360.0
             det_range: 5.0
             extrinsic_est_en: false
-            # Calibrated 2026-04-23 via extrinsic_est_en (bag extcal_1358, 26 samples, last-5 converged)
-            # euler(deg): roll=+0.520, pitch=+3.219, yaw=-0.081
-            extrinsic_T: [ -0.00687, -0.01004, 0.04437 ]
-            extrinsic_R: [  0.998421,  0.001927,  0.056141,
-                           -0.001415,  0.999957, -0.009162,
-                           -0.056156,  0.009068,  0.998381 ]
+            # 2026-12-27: MID-360 기본값으로 되돌림. 이전 보정값(2026-04-23, pitch 3.219도)은
+            # 제자리 회전 때 자이로 회전축과 3.2도 어긋났고, 기본값은 0.1도 이내로 맞는다.
+            # hrs_robot.launch.py 의 imu_to_base 와 한 쌍이다. 하나만 바꾸지 말 것.
+            extrinsic_T: [ -0.011, -0.02329, 0.04412 ]
+            extrinsic_R: [ 1.0, 0.0, 0.0,
+                           0.0, 1.0, 0.0,
+                           0.0, 0.0, 1.0 ]
 
         publish:
             path_en: false

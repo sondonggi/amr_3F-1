@@ -37,9 +37,14 @@
     visible LiDAR wobble during in-place rotation.
     TODO: verify Z and rpy with a ruler + spirit level; the analysis
     cannot determine them from XY-plane motion alone.
+    2026-12-26: remounted 5 cm back and 3 cm further left from the
+    calibrated (0.22, 0.03). Height is 1.5 m above the floor; base_link
+    sits at the wheel axle (~0.08 m), so z = 1.42 m. Orientation unchanged.
+    2026-12-27: measured from in-place rotation + straight bags: lidar centre
+    (0.187, 0.062), nose up 1.55 deg. Height is still the assumed 1.42 m.
   -->
   <joint name="mid360_joint" type="fixed">
-    <origin rpy="0 0 0" xyz="0.0 0.03 0.26"/>
+    <origin rpy="0.0040 -0.0271 -0.0050" xyz="0.187 0.062 1.42"/>
     <parent link="base_link"/>
     <child link="mid360_link"/>
   </joint>

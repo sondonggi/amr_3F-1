@@ -87,11 +87,10 @@ class FrontObstacleStop(Node):
         self.declare_parameter("min_clear_hysteresis_m", 0.05)
         self.declare_parameter("narrow_clear_scan_count", 8)
         # /scan 은 base_link 원점이지만, 거리/각도는 "라이다 기준"으로 재야
-        # 라이다 앞 50cm 물체가 정확히 0.5m 로 잡힌다. 라이다는 base_link 보다
-        # +x 로 약 0.22m, +y 로 0.03m 앞에 장착돼 있다(캘리브레이션값,
-        # pcd_relocalization 의 imu_to_base_x=-0.22 와 일치).
-        self.declare_parameter("lidar_offset_x_m", 0.22)
-        self.declare_parameter("lidar_offset_y_m", 0.03)
+        # 라이다 앞 50cm 물체가 정확히 0.5m 로 잡힌다. 2026-12-27 측정:
+        # 라이다 중심은 base_link 보다 +x 0.187m, +y 0.062m.
+        self.declare_parameter("lidar_offset_x_m", 0.187)
+        self.declare_parameter("lidar_offset_y_m", 0.062)
         # 라이다 각도 영점 보정. 로봇 정면 물체가 +10도로 보이면 +10을 입력하며,
         # 계산된 라이다 각도에서 이 값을 빼 정면을 0도로 맞춘다.
         self.declare_parameter("lidar_yaw_offset_deg", 0.0)
