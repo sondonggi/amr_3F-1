@@ -16,7 +16,7 @@ estop_node
 안전 2D 라이다(safety_lidar_enabled=true)도 같은 모듈에서 함께 읽는다. NC 라
 off = 감지(또는 단선)이고, 읽지 못하면 네 신호 모두 감지로 본다.
 
-  DI1 앞 정지 / DI2 앞 감속 / DI3 뒤 정지 / DI4 뒤 감속
+  DI1 뒤 감속 / DI2 뒤 정지 / DI3 앞 감속 / DI4 앞 정지
 
 발행:
   /io/estop_engaged  (std_msgs/Bool)      비상정지 여부 (latched)
@@ -80,7 +80,7 @@ class EstopNode(Node):
         self.declare_parameter("publish_zero_cmd", True)
         self.declare_parameter("safety_lidar_enabled", False)
         # [앞 정지, 앞 감속, 뒤 정지, 뒤 감속] 이 물린 입력 채널.
-        self.declare_parameter("safety_lidar_channels", [1, 2, 3, 4])
+        self.declare_parameter("safety_lidar_channels", [4, 3, 2, 1])
 
         self.host = str(self.get_parameter("host").value)
         self.port = int(self.get_parameter("port").value)
