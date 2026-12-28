@@ -161,7 +161,7 @@ def main():
     has_ref = args.ref_map != 'none'
     if has_ref:
         ref = read_pcd_xyz(os.path.expanduser(args.ref_map))
-        ref = ref[(ref[:, 2] > -0.3) & (ref[:, 2] < 3.6)]
+        ref = ref[(ref[:, 2] > -1.46) & (ref[:, 2] < 3.6)]
         ref = voxel_downsample(ref, 0.1)
         tree = cKDTree(ref)
         normals, planarity = estimate_normals(ref, tree)

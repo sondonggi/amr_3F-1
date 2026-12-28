@@ -38,9 +38,10 @@ MIN_MAP_POINTS="${MIN_MAP_POINTS:-100000}"
 FOV_DEG="${FOV_DEG:-360}"
 CLEAN="${CLEAN:-0}"
 OPTIMIZE="${OPTIMIZE:-0}"
-# hrs_robot.launch.py 의 map_z_min/map_z_max 와 같은 범위(위치 인식이 실제로 쓰는 높이)
-Z_MIN="${Z_MIN:--0.2}"
-Z_MAX="${Z_MAX:-3.5}"
+# 처음부터 만드는 맵의 높이 범위. 맵 원점이 출발 때 라이다 높이라 라이다 기준과 같다.
+# 2026-12-26: 라이다 지면 1.5 m. 예전 -0.2~3.5 에서 1.16 m 내림.
+Z_MIN="${Z_MIN:--1.36}"
+Z_MAX="${Z_MAX:-2.34}"
 
 SCRIPTS="$WS/src/hero/scripts"
 

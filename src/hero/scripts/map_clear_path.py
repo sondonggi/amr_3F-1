@@ -6,7 +6,7 @@
 
 사용:
   map_clear_path.py IN.ply|pcd OUT.ply|pcd [--traj ~/glim_dumps/.../traj_lidar.txt]
-                    [--radius 0.4] [--dz-min -0.6] [--dz-max 1.3]
+                    [--radius 0.4] [--dz-min -1.76] [--dz-max 0.14]
 """
 import argparse
 import os
@@ -25,8 +25,8 @@ def main():
     ap.add_argument('--traj', default='~/glim_dumps/site_20261022/traj_lidar.txt',
                     help='맵을 만든 GLIM 궤적(TUM). 맵과 같은 좌표계여야 한다')
     ap.add_argument('--radius', type=float, default=0.4, help='궤적에서 가로 몇 m 이내를 지울지')
-    ap.add_argument('--dz-min', type=float, default=-0.6, help='라이다 높이 기준 아래 한계(m)')
-    ap.add_argument('--dz-max', type=float, default=1.3,
+    ap.add_argument('--dz-min', type=float, default=-1.76, help='라이다 높이 기준 아래 한계(m)')
+    ap.add_argument('--dz-max', type=float, default=0.14,
                     help='라이다 높이 기준 위 한계(m). 문틀·천장은 남기도록 너무 키우지 말 것')
     args = ap.parse_args()
 
