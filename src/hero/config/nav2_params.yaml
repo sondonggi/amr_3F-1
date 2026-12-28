@@ -63,7 +63,7 @@ controller_server:
     # allow_reversing 이 없는 FollowPath 를 그대로 써서 스스로 뒤로 가지 않는다.
     FollowPathReverse:
       plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
-      desired_linear_vel: 0.3
+      desired_linear_vel: 0.6  # 전진(FollowPath)과 같게 유지
       lookahead_dist: 1.0
       min_lookahead_dist: 0.9
       max_lookahead_dist: 1.5

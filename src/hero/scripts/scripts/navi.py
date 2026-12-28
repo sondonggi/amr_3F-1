@@ -147,8 +147,9 @@ DEPART_SETTLE_SEC = 0.4
 DEPART_STRAIGHT_SEC = 0.5
 DEPART_STRAIGHT_VEL = 0.20    # m/s, 순수 직진 구간 속도
 # ---- 후진 주행 (reverse_drive=true) ------------------------------------------
-# 도착 후 티칭 방향으로 돌지 않고, 다음 구간이 앞이면 전진, 뒤면 후진으로 출발한다.
-REVERSE_MAX_VEL = 0.3         # m/s, 후진 속도 상한
+# 도착 후 티칭 방향으로 돌지 않고 주행하던 방향으로만 각도를 바로잡는다.
+# 다음 구간이 앞이면 전진, 뒤면 후진으로 출발한다.
+# 후진 속도 상한은 따로 두지 않는다. 전진과 같은 노드별 max_vel 을 쓴다.
 # 지금 진행 방향(기본 전진)을 유지할 때 돌아야 하는 각도가 이보다 크면 반대로 간다.
 # 90도보다 조금 크게 두어 직각 코너에서 전진/후진이 흔들리지 않게 한다.
 DIRECTION_SWITCH_ANGLE = math.radians(100.0)
@@ -930,6 +931,23 @@ class LocalNavBridge(Node):
             heading + (math.pi if self._reverse else 0.0)
         )
 
+    def _arrival_body_yaw(
+        self, previous: GraphNode, target: GraphNode
+    ) -> Optional[float]:
+        """마지막 엣지와 나란한 차체 방향. 앞뒤 중 지금 차체에 가까운 쪽을 고른다.
+
+        후진으로 도착해도 180도 돌지 않는다. 방향을 정할 수 없으면 None.
+        """
+        dx, dy = target.x - previous.x, target.y - previous.y
+        pose = self._lookup_pose()
+        if math.hypot(dx, dy) < 0.05 or pose is None:
+            return None
+        heading = math.atan2(dy, dx)
+        error = self._normalize_angle(heading - _yaw_from_pose(pose))
+        if abs(error) > math.pi / 2.0:
+            heading += math.pi
+        return self._normalize_angle(heading)
+
     def _publish_omega(self, omega: float) -> None:
         twist = Twist()
         twist.angular.z = float(omega)
@@ -1517,8 +1535,6 @@ class LocalNavBridge(Node):
         else:
             node_vel = self._current_segment_speed(nodes)
             target = self._effective_limit(node_vel, self._active_slow_mode)
-            if self._reverse:
-                target = min(target, REVERSE_MAX_VEL) if target > 0.0 else REVERSE_MAX_VEL
 
         if self._ramp_active:
             elapsed = time.time() - self._ramp_start_time
@@ -2099,6 +2115,7 @@ class LocalNavBridge(Node):
                 # 정지·제자리 회전한다.
                 remaining = self._remaining_segment_nodes(segment_nodes)
                 segment_succeeded = True
+                drove_edge = False
 
                 if len(remaining) >= 2 or (
                     len(remaining) == 1
@@ -2107,6 +2124,7 @@ class LocalNavBridge(Node):
                     drive_nodes = remaining if remaining else segment_nodes
                     # 세그먼트 첫 엣지(또는 단일 노드) 방향으로만 정렬.
                     if len(drive_nodes) >= 2:
+                        drove_edge = True
                         align_src, align_tgt = drive_nodes[0], drive_nodes[1]
                     else:
                         align_src = align_tgt = drive_nodes[0]
@@ -2186,8 +2204,32 @@ class LocalNavBridge(Node):
                     # 다음 세그먼트 출발 시 순수 직진 구간을 탄다.
                     came_from_stop_turn = True
                 elif self._reverse_drive:
-                    # 도착한 방향 그대로 멈춘다. 다음 출발 때 전진/후진을 고른다.
+                    # 멈춘 뒤 주행하던 방향으로 각도만 바로잡는다. 다음 출발 때
+                    # 전진/후진을 고른다.
                     self._publish_zero_cmd_vel()
+                    goal_node = segment_nodes[-1]
+                    arrival_yaw = (
+                        self._arrival_body_yaw(segment_nodes[-2], goal_node)
+                        if drove_edge
+                        else None
+                    )
+                    if arrival_yaw is not None:
+                        self._settle_dwell()
+                        self._set_state(
+                            "navigating",
+                            f"aligning to travel heading at {goal_node.name}",
+                        )
+                        turn_result = self._rotate_in_place(
+                            arrival_yaw, deadline, f"{goal_node.name} final"
+                        )
+                        if turn_result is None:
+                            return
+                        if not turn_result:
+                            self._set_state(
+                                "failed",
+                                f"final heading align at '{goal_node.name}' timed out",
+                            )
+                            return
                     came_from_stop_turn = False
                 else:
                     # 마지막 구간: 목적지에 도착(xy)한 뒤, 티칭된 정거장 방향(yaw)
